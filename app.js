@@ -1055,7 +1055,7 @@ function renderHistory() {
           <button class="pt-btn${_histSort==='store'?' sel':''}" data-sort="store">By store</button>
         </div>
         <button class="complete-btn" id="hist-select">${_histSel?'Cancel':'Select'}</button>
-        ${_histSel?`<button class="add-btn-pill" id="hist-dl" style="height:32px">Download (${_histPick.size})</button>`:''}
+        ${_histSel?`<button class="add-btn-pill" id="hist-dl" style="height:32px">Download (${_histPick.size})</button><button class="pill-ico-btn pill-danger" id="hist-del" title="Delete selected" style="margin-left:0;height:32px">🗑</button>`:''}
       </div>`:''}
       ${trips.length===0?`
         <div class="empty">
@@ -1319,6 +1319,7 @@ function bindHistory() {
   qAll('[data-sort]').forEach(b=>b.addEventListener('click',()=>{ _histSort=b.dataset.sort; redraw(); }));
   on('hist-select','click',()=>{ _histSel=!_histSel; _histPick.clear(); redraw(); });
   on('hist-dl','click',doBulkDownload);
+  on('hist-del','click',doBulkDelete);
   qAll('[data-all]').forEach(b=>b.addEventListener('click',()=>{ b.dataset.all.split(',').forEach(id=>_histPick.add(id)); redraw(); }));
   qAll('.hist-card').forEach(el=>el.addEventListener('click',()=>{
     haptic('light');
@@ -1471,6 +1472,31 @@ async function doReopenHistTrip(){
   S.histTrips=S.histTrips.filter(t=>t.id!==trip.id);
   S.histDetailTrip=null; S.histDetailItems=[];
   closeSheets(); go('home');
+}
+
+async function doBulkDelete(){
+  const ids=[..._histPick];
+  if(!ids.length) return;
+  if(!confirm(`Permanently delete ${ids.length} trip${ids.length!==1?'s':''}?\n\nDownload them first if you need the data. This cannot be undone.`)) return;
+  haptic('heavy');
+  try {
+    for(const id of ids){
+      if(!DEV){
+        const snap=await getDocs(collection(db,`households/${S.householdId}/trips/${id}/items`));
+        const batch=writeBatch(db);
+        snap.docs.forEach(d=>batch.delete(d.ref));
+        batch.delete(doc(db,`households/${S.householdId}/trips/${id}`));
+        await batch.commit();
+      }
+      S.histTrips=S.histTrips.filter(t=>t.id!==id);
+      _histPick.delete(id);
+    }
+    _histSel=false;
+  } catch(e){
+    console.error('Bulk delete failed',e);
+    alert('Some trips were not deleted. They are still selected, so you can try again.');
+  }
+  render();
 }
 
 async function doBulkDownload(){
