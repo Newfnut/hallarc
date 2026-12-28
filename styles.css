@@ -441,3 +441,5 @@ body{display:flex;justify-content:center;background:var(--bg)}
 .wu-btn{flex:1;padding:7px 11px;font-size:13px;background:none;border:none;border-radius:0;color:var(--text-secondary);font-family:var(--font)}
 .wu-btn.sel{background:var(--accent-bg);color:var(--accent);font-weight:600}
 #e-wqty{width:104px;flex:0 0 104px}
+.hist-bar{display:flex;gap:8px;align-items:center;padding:10px 12px 0}
+.hist-bar .pt-toggle{flex:1}

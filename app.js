@@ -1,6 +1,6 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
-import { getFirestore, collection, doc, addDoc, setDoc, getDoc, getDocFromCache, getDocs, onSnapshot, updateDoc, deleteDoc, query as fsQ, orderBy, where, serverTimestamp, enableIndexedDbPersistence, writeBatch, limit } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+import { getFirestore, collection, doc, addDoc, setDoc, getDoc, getDocFromCache, getDocs, increment, onSnapshot, updateDoc, deleteDoc, query as fsQ, orderBy, where, serverTimestamp, enableIndexedDbPersistence, writeBatch, limit } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 
 // ═══════════════════════════════════════════
 // CONFIG & FIREBASE INIT
@@ -863,6 +863,11 @@ function renderEditor() {
     </div>
 
     <div class="edr-row edr-row-tog">
+      <span class="edr-lbl">Keep photo 🔒</span>
+      <div class="tog${item.photoLocked?' on':''}" id="lock-tog"></div>
+    </div>
+
+    <div class="edr-row edr-row-tog">
       <span class="edr-lbl">Regular ⭐</span>
       <div class="tog${item.isRegular?' on':''}" id="reg-tog"></div>
     </div>
@@ -1027,11 +1032,12 @@ async function openRxTrip(store){
 
 // ─── History screen ───────────────────────────
 function renderHistory() {
-  const trips=S.histTrips.slice().sort((a,b)=>(b.completedAt?.seconds||b.createdAt?.seconds||0)-(a.completedAt?.seconds||a.createdAt?.seconds||0));
+  const when=t=>t.completedAt?.seconds||t.createdAt?.seconds||0;
+  const trips=S.histTrips.slice().sort((a,b)=>(_histSort==='store'?a.storeName.localeCompare(b.storeName):0)||when(b)-when(a));
   const groups={};
   trips.forEach(t=>{
     const d=t.completedAt?new Date(t.completedAt.seconds*1000):new Date((t.tripDate||'')+'T12:00:00');
-    const key=d.toLocaleDateString('en-CA',{year:'numeric',month:'long'});
+    const key=_histSort==='store'?t.storeName:d.toLocaleDateString('en-CA',{year:'numeric',month:'long'});
     if(!groups[key]) groups[key]=[];
     groups[key].push(t);
   });
@@ -1043,6 +1049,14 @@ function renderHistory() {
       <button class="ico-btn" id="hist-theme">${S.theme==='dark'?'☀️':'🌙'}</button>
     </div>
     <div class="scroll">
+      ${trips.length?`<div class="hist-bar">
+        <div class="pt-toggle">
+          <button class="pt-btn${_histSort==='date'?' sel':''}" data-sort="date">By date</button>
+          <button class="pt-btn${_histSort==='store'?' sel':''}" data-sort="store">By store</button>
+        </div>
+        <button class="complete-btn" id="hist-select">${_histSel?'Cancel':'Select'}</button>
+        ${_histSel?`<button class="add-btn-pill" id="hist-dl" style="height:32px">Download (${_histPick.size})</button>`:''}
+      </div>`:''}
       ${trips.length===0?`
         <div class="empty">
           <span class="empty-ico">🕘</span>
@@ -1052,12 +1066,13 @@ function renderHistory() {
       `:Object.entries(groups).map(([month,mTrips])=>`
         <div class="hist-month-hdr">
           <span>${month}</span><span class="hist-month-line"></span>
-          <span style="font-size:12px;font-weight:500">${mTrips.length} trip${mTrips.length!==1?'s':''}</span>
+          ${_histSel?`<button class="complete-btn" data-all="${mTrips.map(t=>t.id).join(',')}">Select all</button>`:`<span style="font-size:12px;font-weight:500">${mTrips.length} trip${mTrips.length!==1?'s':''}</span>`}
         </div>
         ${mTrips.map(t=>`
           <div class="hist-card" data-hid="${t.id}">
             <div class="hist-card-inner">
               <div class="hist-top">
+                ${_histSel?`<div class="reg-check${_histPick.has(t.id)?' on':''}"></div>`:''}
                 ${(()=>{const _hs=S.stores.find(s=>s.id===t.storeId);return `<div class="hist-icon" style="background:${sColorBg(_hs)};color:${sColorTxt(_hs)}">${storeIconHTML(_hs)}</div>`;})()}
                 <div style="flex:1;min-width:0">
                   <div class="hist-store">${t.storeName}</div>
@@ -1300,10 +1315,25 @@ function bindHistory() {
   on('hd-csv','click',doDownloadCSV);
   on('hd-delete','click',doDeleteHistTrip);
   bindOverlayClose();
-  qAll('.hist-card').forEach(el=>el.addEventListener('click',()=>{haptic('light');openHistDetail(el.dataset.hid);}));
+  const redraw=()=>{ const y=document.querySelector('#history-screen .scroll').scrollTop; render(); document.querySelector('#history-screen .scroll').scrollTop=y; };
+  qAll('[data-sort]').forEach(b=>b.addEventListener('click',()=>{ _histSort=b.dataset.sort; redraw(); }));
+  on('hist-select','click',()=>{ _histSel=!_histSel; _histPick.clear(); redraw(); });
+  on('hist-dl','click',doBulkDownload);
+  qAll('[data-all]').forEach(b=>b.addEventListener('click',()=>{ b.dataset.all.split(',').forEach(id=>_histPick.add(id)); redraw(); }));
+  qAll('.hist-card').forEach(el=>el.addEventListener('click',()=>{
+    haptic('light');
+    const id=el.dataset.hid;
+    if(!_histSel){ openHistDetail(id); return; }
+    if(!_histPick.delete(id)) _histPick.add(id);
+    redraw();
+  }));
 }
 
+let _histSort='date', _histSel=false;
+const _histPick=new Set();
+
 async function goHistory() {
+  _histSel=false; _histPick.clear();
   go('loading');
   if(DEV){
     S.histTrips=[
@@ -1344,6 +1374,7 @@ async function openHistDetail(tripId) {
   }
   S.histDetailItems = items;
   if(!body) return;
+  body.onclick=e=>{ if(e.target.classList.contains('item-photo-thumb')) openPhotoLightbox(e.target.src); };
   const cats={};
   items.forEach(i=>{const c=i.category||'Uncategorized';if(!cats[c])cats[c]=[];cats[c].push(i);});
   const checkedCount=items.filter(i=>i.checked).length;
@@ -1368,6 +1399,7 @@ async function openHistDetail(tripId) {
             <div class="hd-item">
               <div class="hd-check ${i.checked?'on':'off'}">${i.checked?'✓':'–'}</div>
               <div class="hd-name${i.checked?' checked':''}">${i.name}${i.qty>1?' ×'+i.qty:''}</div>
+              ${i.photoData?`<img src="${i.photoData}" class="item-photo-thumb" alt="">`:''}
               <div class="hd-price">${effPrice(i)>0?'$'+effPrice(i).toFixed(2):''}</div>
             </div>`).join('')}
         </div>
@@ -1439,6 +1471,29 @@ async function doReopenHistTrip(){
   S.histTrips=S.histTrips.filter(t=>t.id!==trip.id);
   S.histDetailTrip=null; S.histDetailItems=[];
   closeSheets(); go('home');
+}
+
+async function doBulkDownload(){
+  const picked=S.histTrips.filter(t=>_histPick.has(t.id))
+    .sort((a,b)=>a.storeName.localeCompare(b.storeName)||(a.tripDate||'').localeCompare(b.tripDate||''));
+  if(!picked.length) return;
+  const rows=[['Store','Trip Date','Label','Name','Category','Pack Size','Qty','Price Type','Unit Price','Sale Discount','Effective Unit Price','Line Total','Notes']];
+  try {
+    for(const t of picked){
+      const items=DEV?[{name:'Sample',price:1,checked:true}]
+        :(await getDocs(fsQ(collection(db,`households/${S.householdId}/trips/${t.id}/items`),orderBy('sortOrder')))).docs.map(d=>d.data());
+      items.filter(i=>i.checked).forEach(i=>{
+        const eff=effPrice(i), qty=i.qty||1;
+        rows.push([t.storeName,t.tripDate,t.label||'',i.name,i.category||'',i.packSize||'',qty,i.priceType||'each',(i.price||0).toFixed(2),(i.saleDiscount||0).toFixed(2),eff.toFixed(2),(eff*qty).toFixed(2),i.notes||'']);
+      });
+    }
+  } catch(e){ alert('Download failed. Check your connection and try again.'); return; }
+  const csv=rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download=`Haul trips ${todayStr()}.csv`;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 
 async function doDeleteHistTrip(){
@@ -1633,7 +1688,7 @@ async function doQuickAdd(){
     priceType:cached?.lastPriceType||'each',
     price:cached?.lastPrice||0,
     packSize:cached?.lastPackSize||'',
-    saleDiscount:0,saleExpiry:null,notes:'',isWatchlist:false,isRegular:cached?.isRegular||false,checked:false,sortOrder:Date.now()
+    saleDiscount:0,saleExpiry:null,notes:'',isWatchlist:false,isRegular:cached?.isRegular||false,...lockedPhoto(cached),checked:false,sortOrder:Date.now()
   };
   if(DEV){ S.items.push({id:'dev-'+Date.now(),...data}); renderTripContent(); return; }
   await addDoc(itemsCol(),{...data,createdAt:serverTimestamp()});
@@ -1717,12 +1772,12 @@ async function doCompleteTrip(){
     S.items.forEach(item=>{
       const locked=effPrice(item);
       const upd={lockedPrice:locked};
-      if(item.photoData) upd.photoData=null;
+      if(item.photoData&&!item.photoLocked) upd.photoData=null;
       batch.update(doc(db,`households/${S.householdId}/trips/${S.trip.id}/items/${item.id}`),upd);
     });
     await batch.commit();
   } catch(e){ console.error('Price lock failed',e); }
-  await updateDoc(doc(db,`households/${S.householdId}/trips/${S.trip.id}`),{status:'complete',completedAt:serverTimestamp()});
+  await updateDoc(doc(db,`households/${S.householdId}/trips/${S.trip.id}`),{status:'complete',completedAt:serverTimestamp(),itemCount:S.items.length});
   S.unsubs.forEach(u=>u()); S.unsubs=[];
   S.items=[]; S.trip=null; S.store=null;
   // Re-attach household listeners so Home screen is live again
@@ -1787,7 +1842,7 @@ async function doAddRegulars(){
   q('reg-list').querySelectorAll('.reg-item').forEach(el=>{ if(S.regularsSelected.has(el.dataset.rid)) toAdd.push({name:el.dataset.rname,category:el.dataset.rcat,price:parseFloat(el.dataset.rp)||0,qty:parseFloat(el.dataset.rq)||1,unit:el.dataset.ru||'ea',packSize:el.dataset.rps||'',priceType:el.dataset.rpt||'each'}); });
   for(const item of toAdd){
     const cat=item.category||guessCategory(item.name,S.store?.categories||[]);
-    const data={name:item.name,category:cat,qty:item.qty||1,unit:item.unit||'ea',priceType:item.priceType||'each',price:item.price||0,packSize:item.packSize||'',saleDiscount:0,saleExpiry:null,notes:'',isWatchlist:false,isRegular:true,checked:false,sortOrder:Date.now()+Math.random()*1000};
+    const data={name:item.name,category:cat,qty:item.qty||1,unit:item.unit||'ea',priceType:item.priceType||'each',price:item.price||0,packSize:item.packSize||'',saleDiscount:0,saleExpiry:null,notes:'',isWatchlist:false,isRegular:true,...lockedPhoto(cachedByName(item.name)),checked:false,sortOrder:Date.now()+Math.random()*1000};
     if(DEV){ S.items.push({id:'dev-'+Date.now(),...data}); }
     else await addDoc(itemsCol(),{...data,createdAt:serverTimestamp()});
   }
@@ -1838,12 +1893,26 @@ function setupRegSwipe(wrap,rid,rname,btn,regularsArr){
 }
 
 // ─── Editor bindings ─────────────────────────
-let _sale=false, _wl=false, _reg=false, _wt='per_lb', _wu='per_lb', _wuTouched=false, _wExact=null, _wqExact=null, _saving=false;
+let _sale=false, _wl=false, _reg=false, _wt='per_lb', _wu='per_lb', _wuTouched=false, _wExact=null, _wqExact=null, _saving=false, _lock=false;
+
+function lockedPhoto(r){ return r?.photoLocked&&r.photoData?{photoData:r.photoData,photoLocked:true}:{}; }
+function cachedByName(name){ return (S.itemCacheAll||[]).find(r=>r.normalizedName===(name||'').toLowerCase()); }
+function saveLockedPhoto(name,photo,wasLocked){
+  if(DEV||(!photo&&!wasLocked)) return;
+  const norm=name.toLowerCase();
+  const id=norm.replace(/[^a-z0-9]/g,'_').slice(0,80);
+  const data={name,normalizedName:norm,photoData:photo,photoLocked:!!photo,lastUsed:serverTimestamp()};
+  setDoc(doc(db,`households/${S.householdId}/itemCache/${id}`),data,{merge:true}).catch(e=>console.error('Photo lock failed',e));
+  const rec=cachedByName(name);
+  if(rec) Object.assign(rec,data); else S.itemCacheAll?.push(data);
+}
 
 function bindEditor(){
   _sale=(S.editorItem?.saleDiscount||0)>0;
   _wl=S.editorItem?.isWatchlist||false;
   _reg=S.editorItem?.isRegular||false;
+  _lock=S.editorItem?.photoLocked||false;
+  on('lock-tog','click',()=>{ _lock=!_lock; q('lock-tog').classList.toggle('on',_lock); haptic('light'); });
   _wt=(S.editorItem?.priceType==='per_kg')?'per_kg':'per_lb';
   _wu=_wt; _wuTouched=false; _wExact=null; _wqExact=null;
 
@@ -2064,7 +2133,8 @@ async function doSaveItem(){
   const disc=discClamped;
   const exp=_sale?(q('e-exp')?.value||null):null;
   const photoData=S.editorItem?.photoData||null;
-  const baseData={name,category:cat,qty:finalQty,unit:'ea',packSize,priceType:finalPriceType,price:finalPrice,saleDiscount:disc,saleExpiry:exp,notes,isRegular:_reg,photoData};
+  const baseData={name,category:cat,qty:finalQty,unit:'ea',packSize,priceType:finalPriceType,price:finalPrice,saleDiscount:disc,saleExpiry:exp,notes,isRegular:_reg,photoData,photoLocked:_lock&&!!photoData};
+  saveLockedPhoto(name,baseData.photoLocked?photoData:null,S.editorItem?.photoLocked);
   if(S.store?.type==='prescription'){
     const rxd=readRxForm();
     baseData.rx=rxd; baseData.price=rxd.patientPays; baseData.priceType='each';
@@ -2318,7 +2388,7 @@ function openCtxMenu(iid){
 
   // Trip item: offer Move to Watchlist + Move to another list + categories
   const otherTrips=S.trips.filter(t=>t.status==='active'&&t.id!==S.trip.id);
-  const moveRow=otherTrips.length?`<div class="ctx-option" id="ctx-move-list"><span class="ctx-option-ic">↗️</span><span class="ctx-option-lbl">Move to another list…</span></div>`:'';
+  const moveRow=(otherTrips.length||S.store?.type!=='prescription')?`<div class="ctx-option" id="ctx-move-list"><span class="ctx-option-ic">↗️</span><span class="ctx-option-lbl">Move to another list…</span></div>`:'';
   const wlRow=`<div class="ctx-option" id="ctx-to-watchlist"><span class="ctx-option-ic">👁</span><span class="ctx-option-lbl">Move to Watchlist</span></div><div style="height:.5px;background:var(--border);margin:0 16px"></div>`;
   const cats=(S.store?.categories||[]).filter(c=>c!=='Watchlist');
   q('ctx-cats').innerHTML=moveRow+wlRow+cats.map(c=>`    <div class="ctx-option" data-cc="${esc(c)}">
@@ -2354,48 +2424,52 @@ function openMoveToList(iid){
         </div>
       </div>`).join('')
     : `<div style="padding:24px;text-align:center;color:var(--text-secondary);font-size:14px">No other active lists.</div>`;
+  if(S.store?.type!=='prescription'&&!otherTrips.some(t=>t.storeId===S.trip.storeId)){
+    const d=new Date([todayStr(),S.trip.tripDate||''].sort()[1]+'T12:00:00');
+    d.setDate(d.getDate()+1);
+    q('move-list-options').insertAdjacentHTML('beforeend',`
+      <div class="fg"><label class="fg-label">New list date</label><input class="finput" id="mv-date" type="date" value="${d.toLocaleDateString('en-CA')}"></div>
+      <button class="btn-main" id="mv-new">+ New ${S.trip.storeName} List</button>`);
+    on('mv-new','click',()=>{
+      const tripDate=q('mv-date').value; if(!tripDate) return;
+      const data={storeId:S.trip.storeId,storeName:S.trip.storeName,storeType:S.trip.storeType,tripDate,label:'',status:'active',totalActive:0,totalChecked:0,itemCount:0};
+      const id=DEV?'t-'+Date.now():doc(col('trips')).id;
+      if(DEV) S.trips.push({id,...data});
+      doMoveToList(id,data);
+    });
+  }
   q('move-list-options').querySelectorAll('.ctx-option').forEach(o=>
     o.addEventListener('click',()=>doMoveToList(o.dataset.tid))
   );
   openSheet('move-list-sheet');
 }
 
-async function doMoveToList(targetTripId){
+function doMoveToList(targetTripId,newTrip){
   const item=S.contextItem; if(!item||!targetTripId) return;
   haptic('medium');
-  const targetTrip=S.trips.find(t=>t.id===targetTripId);
-  const sameStore=targetTrip&&targetTrip.storeId===S.trip.storeId;
+  const target=newTrip||S.trips.find(t=>t.id===targetTripId);
+  const same=target?.storeId===S.trip.storeId;
+  const {id:_id,createdAt:_created,lockedPrice:_locked,...rest}=item;
   const newItem={
-    name:item.name,
-    category:sameStore?(item.category||null):null,
-    qty:item.qty||1,
-    unit:item.unit||'ea',
-    priceType:item.priceType||'each',
-    price:item.price||0,
-    packSize:item.packSize||'',
-    saleDiscount:sameStore?(item.saleDiscount||0):0,
-    saleExpiry:sameStore?(item.saleExpiry||null):null,
-    notes:item.notes||'',
-    isWatchlist:false,
-    isRegular:item.isRegular||false,
-    checked:false,
-    sortOrder:Date.now()
+    ...rest,
+    category:same?(item.category||null):null,
+    saleDiscount:same?(item.saleDiscount||0):0, saleExpiry:same?(item.saleExpiry||null):null,
+    isWatchlist:false, checked:false, sortOrder:Date.now()
   };
-  if(DEV){
-    S.items=S.items.filter(i=>i.id!==item.id);
-    closeSheets(); renderTripContent(); return;
-  }
-  try {
-    await addDoc(collection(db,`households/${S.householdId}/trips/${targetTripId}/items`),{...newItem,createdAt:serverTimestamp()});
-    await deleteDoc(doc(db,`households/${S.householdId}/trips/${S.trip.id}/items/${item.id}`));
+  S.items=S.items.filter(i=>i.id!==item.id);
+  S.tripNeedsUpdate=true;
+  if(!DEV){
+    const path=`households/${S.householdId}/trips`;
+    const line=effPrice(newItem)*newItem.qty;
+    const batch=writeBatch(db);
+    const tRef=doc(db,`${path}/${targetTripId}`);
+    if(newTrip) batch.set(tRef,{...newTrip,totalActive:line,itemCount:1,createdAt:serverTimestamp()});
+    else batch.update(tRef,{totalActive:increment(line),itemCount:increment(1)});
+    batch.set(doc(collection(db,`${path}/${targetTripId}/items`)),{...newItem,createdAt:serverTimestamp()});
+    batch.delete(doc(db,`${path}/${S.trip.id}/items/${item.id}`));
+    batch.commit().catch(e=>console.error('Move to list failed',e));
     recalcTotals();
-    const targetSnap=await getDocs(collection(db,`households/${S.householdId}/trips/${targetTripId}/items`));
-    const tItems=targetSnap.docs.map(d=>({id:d.id,...d.data()}));
-    const tActive=tItems.filter(i=>!i.checked&&!i.isWatchlist&&i.category!=='Watchlist').reduce((s,i)=>s+effPrice(i)*(i.qty||1),0);
-    const tChecked=tItems.filter(i=>i.checked).reduce((s,i)=>s+effPrice(i)*(i.qty||1),0);
-    const tCnt=tItems.filter(i=>!i.checked).length;
-    await updateDoc(doc(db,`households/${S.householdId}/trips/${targetTripId}`),{totalActive:tActive,totalChecked:tChecked,itemCount:tCnt});
-  } catch(e){ console.error('Move to list failed',e); }
+  }
   closeSheets();
 }
 
@@ -2455,6 +2529,7 @@ async function doDeleteItem2(iid){
 
 function openEditor(mode,item={}){
   S.editorMode=mode; S.editorItem={...item};
+  if(mode==='add') Object.assign(S.editorItem,lockedPhoto(cachedByName(item.name)));
   const inner=q('editor-inner'); if(!inner) return;
   inner.innerHTML=renderEditor(); openSheet('editor-sheet');
   bindEditor();
@@ -2542,7 +2617,7 @@ async function loadItemCache(){
     const snap=await getDocs(collection(db,`households/${S.householdId}/itemCache`));
     const all=snap.docs.map(d=>({id:d.id,...d.data()}));
     S.itemCacheAll=all.filter(r=>{
-      if(r.isRegular) return true;
+      if(r.isRegular||r.photoLocked) return true;
       const t=r.lastUsed?.seconds?r.lastUsed.seconds*1000:0;
       return t>=cutoff;
     });
@@ -2555,7 +2630,7 @@ async function maybeCleanupItemCache(all,cutoff){
   const lastRun=+(localStorage.getItem('itemCacheCleanupAt')||0);
   if(Date.now()-lastRun<1000*60*60*24*7) return; // throttle: once per 7 days
   const stale=all.filter(r=>{
-    if(r.isRegular) return false;
+    if(r.isRegular||r.photoLocked) return false;
     const t=r.lastUsed?.seconds?r.lastUsed.seconds*1000:0;
     return t<cutoff;
   });
@@ -2592,7 +2667,7 @@ async function updCache(name,cat,price=0,isRegular=false,extras={}){
       lastUsed:serverTimestamp(),isRegular:isRegular||false});
     if(S.itemCacheAll){
       const idx=S.itemCacheAll.findIndex(r=>r.normalizedName===norm);
-      const rec={name:prev.name||name,normalizedName:norm,category:cat,
+      const rec={...prev,name:prev.name||name,normalizedName:norm,category:cat,
         frequency:(prev.frequency||0)+1,
         lastPrice:price>0?price:prev.lastPrice||0,
         lastQty:extras.qty||prev.lastQty||1,
